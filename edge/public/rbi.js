@@ -299,7 +299,7 @@
     if (same && MORPH) {
       own = Array.prototype.slice.call(document.body.querySelectorAll('[data-rbi-bar],[data-rbi-note]')); // 固定脚本自己的那两样不是页面的东西：先摘下来，不跟着比，改完放回去
       for (i = 0; i < own.length; i++) own[i].parentNode.removeChild(own[i]);
-      try { fresh = document.createElement('body'); fresh.innerHTML = html; step(document.body, fresh); }
+      try { fresh = document.createElement('body'); fresh.innerHTML = html; kids(document.body, fresh); } // 只比 body 下面的：body 自己的属性上面 setRoot 改过了，解析在一边的那个 body 上也没有
       catch (e) { morphFail++; document.body.innerHTML = html; swaps++; return true; }
       for (i = 0; i < own.length; i++) document.body.appendChild(own[i]);
       morphs++;
