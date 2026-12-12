@@ -44,15 +44,32 @@ async function open(stack, t) {
     return { path: location.pathname, rows: trs.length, shown: shown.length, shownName: shown[0] ? shown[0].cells[0].textContent : '', names: trs.map((tr) => tr.cells[0].textContent),
       q: (document.querySelector('#q') || {}).value || '', sq: (document.querySelector('#sq') || {}).value || '', focus: document.activeElement ? document.activeElement.id : '',
       pMore: (document.querySelector('#more') || {}).__probe || null, pQ: (document.querySelector('#q') || {}).__probe || null, pRows: trs.map((tr) => tr.__probe || null), // eslint-disable-line no-underscore-dangle -- 记号（见 probe）：元素还是不是原来那一个；没有记号的是 null
-      swaps: dbg ? dbg.swaps : null, morphs: dbg ? dbg.morphs : null, morphFail: dbg ? dbg.morphFail : null, busy: !!(dbg && dbg.busy), more: !!document.querySelector('#more') };
+      swaps: dbg ? dbg.swaps : null, morphs: dbg ? dbg.morphs : null, morphFail: dbg ? dbg.morphFail : null, busy: !!(dbg && dbg.busy), more: !!document.querySelector('#more'),
+      bodyClass: document.body.className, bodyPad: document.body.style.paddingTop }; // body 自己的 class 和样式：原地换不动它们
   });
   const idle = (pred, ms) => until(async () => { const v = await view().catch(() => null); return v && !v.busy && pred(v) ? v : null; }, ms || 90000, 100);
   // 手上的 DOM 是不是就是“整页换上去”的那一份：拿这一步的回答（边缘给的文档）在一边解析出来比。回答是另起一线读出来的，等它到了再比
   let seen = 0;
-  const same = async () => { await until(() => answers.length > seen, 15000, 50); seen = answers.length; const html = answers[answers.length - 1]; return { html, ok: typeof html === 'string' && await page.evaluate((h) => window.__norm(document.body) === window.__norm(window.__fresh(h)), html) }; };
+  const same = async () => { // 回 { ok, 差在哪 }：不过的时候第一处差在第几个字、两边各是什么样（合成站点的数据）
+    await until(() => answers.length > seen, 15000, 50); seen = answers.length;
+    const html = answers[answers.length - 1];
+    if (typeof html !== 'string') return { ok: false, where: 0, mine: '', theirs: 'the edge gave no document', lens: [0, 0] };
+    return page.evaluate((h) => {
+      const a = window.__norm(document.body), b = window.__norm(window.__fresh(h));
+      let i = 0;
+      while (i < a.length && i < b.length && a[i] === b[i]) i++;
+      return { ok: a === b, where: i, mine: a.slice(Math.max(0, i - 80), i + 160), theirs: b.slice(Math.max(0, i - 80), i + 160), lens: [a.length, b.length] };
+    }, html);
+  };
+  // 核对不过就红，红的时候说清第一处差在哪儿。合成站点的 body 自己带着 class 和样式的时候（bodyAttrs），每一步还看它们还在不在
+  const assertSame = async (label) => {
+    const s = await same();
+    assert.ok(s.ok, label + (s.ok ? '' : ' — first difference at ' + s.where + ' of ' + s.lens.join('/') + ': he has ' + JSON.stringify(s.mine) + ' | a fresh parse of the same document gives ' + JSON.stringify(s.theirs)));
+    if (stack.origin.st.bodyAttrs) { const v = await view(); assert.deepEqual([v.bodyClass, v.bodyPad], ['with-a-class', '1px'], label + ' — and the body keeps its own class and style'); }
+  };
   const probe = (sel, v) => page.evaluate((s, x) => { const el = document.querySelector(s); if (el) el.__probe = x; }, sel, v); // eslint-disable-line no-underscore-dangle
   const probeRows = () => page.evaluate(() => { [...document.querySelectorAll('tbody tr')].forEach((tr, i) => { tr.__probe = 'r' + i; }); }); // eslint-disable-line no-underscore-dangle
-  return { page, problems, answers, asks, view, idle, same, probe, probeRows };
+  return { page, problems, answers, asks, view, idle, assertSame, probe, probeRows };
 }
 
 test('off (the default): an action that keeps him on the page still replaces the whole body; the document carries no marker for it', { timeout: 600000 }, async (t) => {
@@ -72,8 +89,7 @@ test('off (the default): an action that keeps him on the page still replaces the
   assert.equal(more.morphs, 0);
   assert.equal(more.pMore, null, 'the element is a new one: the whole body was replaced');
   assert.equal(more.pRows[0], null);
-  const s = await p.same();
-  assert.ok(s.ok, 'and what he has is what a whole-body replace of the same document gives (so the comparison used below can tell)');
+  p.assertSame('and what he has is what a whole-body replace of the same document gives (so the comparison used below can tell)');
 });
 
 test('with it on: an action that keeps him on the page changes the page in place — elements that are still there stay (no flash), rows added or removed are told apart, what he typed and the focus stay; going to another page replaces the whole body; if changing in place fails, the whole body is replaced instead', { timeout: 600000 }, async (t) => {
@@ -82,6 +98,7 @@ test('with it on: an action that keeps him on the page changes the page in place
   const st = stack.origin.st;
   st.form = true;
   st.fewer = true;
+  st.bodyAttrs = true; // body 自己带 class 和样式：原地换不许动它们
   assert.ok(/<meta name="rbi-morph" content="1">/.test((await stack.req('GET', '/projects', { cookie: (await stack.login('admin2')).cookie })).text), 'the marker is in the document');
   const p = await open(stack, t);
   const first = await p.idle((v) => v.path === '/projects' && v.rows === 3);
@@ -102,7 +119,7 @@ test('with it on: an action that keeps him on the page changes the page in place
   assert.equal(v.focus, 'q', 'the focus never left the box');
   assert.deepEqual(v.pRows, ['r0', 'r1', 'r2'], 'a hidden row is the same row, only hidden');
   assert.equal(v.pMore, 'more');
-  assert.ok((await p.same()).ok, 'the page he has is what a whole-body replace of the same document would give');
+  p.assertSame('the page he has is what a whole-body replace of the same document would give');
 
   // 停了停，又改了框里的字（退两格再输两个字）：这一回看得见的是另一行
   await p.page.click('#q');
@@ -115,7 +132,7 @@ test('with it on: an action that keeps him on the page changes the page in place
   assert.equal(v.swaps, 0);
   assert.deepEqual(v.pRows, ['r0', 'r1', 'r2']);
   assert.equal(v.focus, 'q');
-  assert.ok((await p.same()).ok, 'the page he has is what a whole-body replace of the same document would give');
+  p.assertSame('the page he has is what a whole-body replace of the same document would give');
 
   // 行多出来了（末尾插一行）：原来的都还在，新的一行是新的
   await p.page.click('#more');
@@ -125,7 +142,7 @@ test('with it on: an action that keeps him on the page changes the page in place
   assert.equal(v.swaps, 0);
   assert.equal(v.pRows[3], null, 'the new row is new');
   assert.equal(v.pMore, 'more', 'the button he clicked is still the same element');
-  assert.ok((await p.same()).ok, 'the page he has is what a whole-body replace of the same document would give');
+  p.assertSame('the page he has is what a whole-body replace of the same document would give');
 
   // 行少了（最前面的两行删掉）：后面的认出来是后面的，不是把第一行的内容改成第三行
   await p.probeRows(); // r0 Bravo（藏）、r1 Banner（藏）、r2 Birch、r3 Beech（藏）
@@ -137,7 +154,7 @@ test('with it on: an action that keeps him on the page changes the page in place
   assert.deepEqual(v.pRows, ['r2', 'r3'], 'the row that is now first is the row that was third');
   assert.equal(v.shownName, 'Birch', 'and it is still the one he sees');
   assert.equal(v.pMore, 'more');
-  assert.ok((await p.same()).ok, 'the page he has is what a whole-body replace of the same document would give');
+  p.assertSame('the page he has is what a whole-body replace of the same document would give');
 
   // 表单里输了字（停顿到了交出去一回），再提交：都是原地改。提交之后看得见的是另一行
   await p.page.click('#sq');
@@ -146,13 +163,13 @@ test('with it on: an action that keeps him on the page changes the page in place
   assert.ok(v, 'what he typed in the form was handed over' + stack.tail());
   assert.equal(v.swaps, 0);
   assert.equal(v.focus, 'sq', 'the focus never left the box');
-  assert.ok((await p.same()).ok, 'the page he has is what a whole-body replace of the same document would give');
+  p.assertSame('the page he has is what a whole-body replace of the same document would give');
   await p.page.click('#sgo');
   v = await p.idle((x) => x.sq === 'ee' && x.shown === 1 && x.shownName === 'Beech' && x.morphs === 6);
   assert.ok(v, 'submitted with what he typed' + stack.tail());
   assert.equal(v.swaps, 0);
   assert.deepEqual(v.pRows, ['r2', 'r3']);
-  assert.ok((await p.same()).ok, 'the page he has is what a whole-body replace of the same document would give');
+  p.assertSame('the page he has is what a whole-body replace of the same document would give');
 
   // 去别的页：照旧整页换
   await p.page.click('a[href="/admin"]');
@@ -176,7 +193,7 @@ test('with it on: an action that keeps him on the page changes the page in place
   assert.equal(v.swaps, 3, 'and the whole body was replaced instead');
   assert.equal(v.morphs, 6);
   assert.equal(v.pMore, null, 'the elements are new ones');
-  assert.ok((await p.same()).ok, 'and the page he has is what the edge gave');
+  p.assertSame('and the page he has is what the edge gave');
   await p.probe('#more', 'again');
   await p.page.click('#more');
   v = await p.idle((x) => x.rows > (v.rows));
@@ -198,6 +215,6 @@ test('with it on: an action that keeps him on the page changes the page in place
   assert.equal(v.shownName, 'Banner', 'and it was handed over after all');
   assert.equal(v.focus, 'q');
   assert.equal(v.pQ, 'q2', 'the box is still the same element');
-  assert.ok((await p.same()).ok, 'and the page he has is what the edge gave');
+  p.assertSame('and the page he has is what the edge gave');
   assert.deepEqual(p.problems, [], 'nothing went wrong in his browser');
 });

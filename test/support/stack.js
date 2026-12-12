@@ -36,6 +36,7 @@ const projectsOf = (u, offset, limit) => {
 //      （给“点在内嵌图形上”的测试用：图形元素在后面那一页上没有 click()，固定脚本交回去的应当是外面那个按钮）；
 // form = 项目页上多一个表单（一个输入框、一个提交按钮）：提交了按输入框里的字筛行（给“手上在忙的时候提交”的测试用）；
 // fewer = 项目页上再多一个按钮：点了把最前面的两行删掉（给“原地换”的用例：行少了、后面的往前挪）；
+// bodyAttrs = 页面的 body 自己带一个 class 和一句样式（给“原地换不动 body 自己的属性”的用例）；
 // st.slow = { 接口地址: 毫秒 }：这些接口答复前先等这么久（让一次收页足够慢，测得了“手上在忙的时候又点了别的”）
 const DIRTY_HTML = '<div class="dirty"><script>window.__dirtyScript = 1;</script><a href="https://elsewhere.example/x" onclick="window.__dirtyClick = 1">off-site</a><img src="https://elsewhere.example/p.png" onerror="window.__dirtyErr = 1"><iframe src="https://elsewhere.example/frame"></iframe><object data="https://elsewhere.example/o"></object><embed src="https://elsewhere.example/e"><img srcset="https://elsewhere.example/a.png 1x"><style>.dirty{background:url(https://elsewhere.example/bg.png)} .dirty em{color:blue}</style><p onclick="window.__dirtyP = 1">text <em>here</em></p><a href="/projects">in site</a><form action="https://elsewhere.example/f"></form><svg><a xlink:href="javascript:window.__dirtySvg = 1"><circle r="3"></circle></a></svg></div>';
 function appJs(dirty, go, icon, form, fewer) {
@@ -100,7 +101,7 @@ function appJs(dirty, go, icon, form, fewer) {
 }
 
 async function startOrigin(redirect, go) {
-  const st = { hits: {}, auth: [], logins: [], shellJs: 'app-1111', shellCss: 'app-1111', rich: false, redirect: redirect || null, dirty: false, undrawn: new Set(), go: !!go, form: false, fewer: false, slow: {} }; // redirect = 哪些地址源站跳转到别处 { 路径: 地址 }；undrawn = 哪几次打开主区域没画出来（“路径#这是它第几次被打开”）
+  const st = { hits: {}, auth: [], logins: [], shellJs: 'app-1111', shellCss: 'app-1111', rich: false, redirect: redirect || null, dirty: false, undrawn: new Set(), go: !!go, form: false, fewer: false, bodyAttrs: false, slow: {} }; // redirect = 哪些地址源站跳转到别处 { 路径: 地址 }；undrawn = 哪几次打开主区域没画出来（“路径#这是它第几次被打开”）
   const tokens = new Map();
   let seq = 0;
   const hit = (k) => { st.hits[k] = (st.hits[k] || 0) + 1; return st.hits[k]; };
@@ -146,7 +147,7 @@ async function startOrigin(redirect, go) {
       }
       const count = hit('page:' + u.pathname);
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-      res.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Acme</title><link rel="stylesheet" href="/assets/app-' + st.shellCss + '.css"><script src="/assets/app-' + st.shellJs + '.js" defer></script></head><body><div id="root"' + (st.undrawn.has(u.pathname + '#' + count) ? ' data-undrawn="1"' : '') + '></div></body></html>');
+      res.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Acme</title><link rel="stylesheet" href="/assets/app-' + st.shellCss + '.css"><script src="/assets/app-' + st.shellJs + '.js" defer></script></head><body' + (st.bodyAttrs ? ' class="with-a-class" style="padding-top:1px"' : '') + '><div id="root"' + (st.undrawn.has(u.pathname + '#' + count) ? ' data-undrawn="1"' : '') + '></div></body></html>');
     });
   });
   server.listen(0, '127.0.0.1');
