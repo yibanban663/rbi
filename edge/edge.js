@@ -103,7 +103,7 @@ if (SECRET.length < 16) { console.error('RBI_COLLECT_SECRET must be at least 16 
 if (ENGINE_MODE === 'remote' && !/^wss?:\/\/\S+$/.test(COLLECT_URL)) { console.error('RBI_COLLECT_URL must be the address of the collector service (ws://host:port/ws), or set RBI_ENGINE=local'); process.exit(2); }
 
 const log = (...a) => { try { console.log(new Date().toISOString(), ...a); } catch (e) {} };
-const stats = { enter: 0, enterFail: 0, renders: 0, renderOk: 0, renderFail: 0, renderMs: 0, bgRenders: 0, bgStopped: 0, busy: 0, calls: 0, denied: 0, writes: 0, cacheHit: 0, cacheWait: 0, leftHit: 0, warm: 0, warmOk: 0, warmHit: 0, warmSkip: 0, assets: 0, assetDenied: 0, assetBytes: 0, precheck: 0, sheets: { hit: 0, miss: 0, fail: 0, bytes: 0 }, clean: clean.blank() }; // sheets：样式表正文取了几次（缓存里有的、去源站取的、没取到的）；clean：发出去之前从文档里拿掉了哪些（只有个数）；warm*：预取要了几次、填好的、短缓存里现成的、没什么可预取的
+const stats = { enter: 0, enterFail: 0, renders: 0, renderOk: 0, renderFail: 0, renderMs: 0, bgRenders: 0, bgStopped: 0, busy: 0, calls: 0, denied: 0, writes: 0, cacheHit: 0, cacheWait: 0, leftHit: 0, warm: 0, warmOk: 0, warmHit: 0, warmSkip: 0, againIn: 0, againFresh: 0, assets: 0, assetDenied: 0, assetBytes: 0, precheck: 0, sheets: { hit: 0, miss: 0, fail: 0, bytes: 0 }, clean: clean.blank() }; // sheets：样式表正文取了几次（缓存里有的、去源站取的、没取到的）；clean：发出去之前从文档里拿掉了哪些（只有个数）；warm*：预取要了几次、填好的、短缓存里现成的、没什么可预取的；again*：带着操作的请求接着用他留着的那一页几次（againIn：只做还没做的；againFresh：对不上，那一页重新打开从头做）
 const counters = Object.create(null); // 运行期按接口形态的计数（不落盘）
 class Fail extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 
@@ -257,11 +257,15 @@ function collect(job) {
     };
     job.abort = () => finish(new Fail(503, 'stopped')); // 调用方要它停：按出错收尾，页马上放开
     const sendActions = () => {
-      const from = job.stayed ? job.skip || 0 : 0; // 接着他留着的那一页做：前面已经替他做过的不再做一遍（那一页已经不在了的话，那边会重新打开，从头做）
-      for (const a of job.actions.slice(from)) {
-        if (a.kind === 'key') { chan.send({ type: 'key', key: a.key, text: a.text }); chan.send({ type: 'key', key: a.key, action: 'up' }); }
-        else chan.send({ type: 'dom', kind: a.kind, path: a.path, id: a.path ? undefined : a.id, value: a.value, html: a.html }); // 有结构位置就用位置，引擎照它找元素
-      }
+      const todo = job.stayed && job.todo ? job.todo : job.actions; // 接着他留着的那一页做：只做还没做的。那一页已经不在了（那边重新打开过）就是整串
+      const msgs = [];
+      todo.forEach((a, i) => { // 后面还有一步的，这一步的最后一条消息上带 more：这一步带出来的数据请求都回来了再做下一步（见 service/channel.js）
+        const one = a.kind === 'key' ? [{ type: 'key', key: a.key, text: a.text }, { type: 'key', key: a.key, action: 'up' }]
+          : [{ type: 'dom', kind: a.kind, path: a.path, id: a.path ? undefined : a.id, value: a.value, html: a.html }]; // 有结构位置就用位置，引擎照它找元素
+        if (i < todo.length - 1) one[one.length - 1].more = true;
+        msgs.push(...one);
+      });
+      for (const m of msgs) chan.send(m);
       chan.send({ type: 'collect', id: 1, wait: 300 }); // 操作之后等页面静止再拍
     };
     const onMessage = (m) => {
@@ -500,7 +504,23 @@ async function toPage(r, full) {
 //   applied  在这条路径新打开之后已经替他做过的操作。固定脚本交来的操作是从这一页新打开算起的一串（见 public/rbi.js 的 pending），这一串的开头就是它们
 //   page     上一次发给他的那一份：应用内回到刚离开的那一页时原样再给他（见 leftPage）
 const keptPage = (session) => (session.kept && Date.now() - session.kept.at <= KEEP_MS ? session.kept : null);
-const startsWith = (done, list) => done.length <= list.length && done.every((a, i) => JSON.stringify(a) === JSON.stringify(list[i]));
+// 他留着的那一页上已经替他做过 done 这几步，这一回交来的是 list 这一串：接着用那一页的话还要做哪几步？接不上回 null（那一页重新打开，整串从头做一遍）。
+//   接得上的两种：list 正好是在 done 后面又添了几步（做过的不再做一遍）；或者中间有几个输入、选择只是值变了——他停了停又改了框里的字。
+//   固定脚本交来的一串里位置不挪（点按往后添，输入只改自己那一项的值），所以对的是同一个位置上的同一个控件：在那一页上把改了的值重设一遍，再做新添的几步。
+//   这比从头做一遍贴他真做过的：点过“查询”再改框里的字，从头做会拿新的字替他再查一遍，源站上他看的是查出来的那一页。
+//   点按变了的（位置、编号不一样）接不上：那是另一串了
+const isValue = (a) => a.kind === 'input' || a.kind === 'change';
+const carries = (done, list) => {
+  if (done.length > list.length) return null;
+  const todo = [];
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i], b = i < done.length ? done[i] : null;
+    if (b && JSON.stringify(a) === JSON.stringify(b)) continue;
+    if (b && (!isValue(b) || !isValue(a) || a.kind !== b.kind || String(a.id) !== String(b.id) || JSON.stringify(a.path) !== JSON.stringify(b.path))) return null;
+    todo.push(a);
+  }
+  return { todo };
+};
 // 留着的几份文档有上限（和同时留着的页同一个数）：多了先丢放得最久的那一份
 const keptDocs = [];
 function noteKeptDoc(rec) {
@@ -523,7 +543,7 @@ function leftPage(session, wanted) {
 // 按人收页（现在的做法）。rec.job 交回这一次的任务；pre = 访客手上那份填好的页面的骨架（有点击要重放时先对一对）
 // 他自己的页（登录了的访客，不是为抠样子收的）收成了就留一小会儿：冻着，他的下一次操作接着用，不用重新打开、不用等它静止。
 //   只留给他自己（按会话号），到时间就关，人多了先关；见 ../lib/engine.js 的 keep
-// 带着操作的请求，只有“他手上就是这一页（不是填好的页）、要的还是这一页停着的路径、这一页做过的正好是这一串的开头”才接着用、只做剩下的：
+// 带着操作的请求，只有“他手上就是这一页（不是填好的页）、要的还是这一页停着的路径、这一页做过的和交来的这一串对得上（见 carries）”才接着用、只做还没做的：
 //   别的情况都先把那一页重新打开到这条路径，这一串从头做一遍。他手上是填好的页时更要重新打开——骨架要拿新打开的真实页面对
 async function collectPage(session, full, anonymous, held, list, rec, pre) {
   const job = { sid: anonymous ? 'anonymous' : session.sid, session, token: session ? session.token : null, owner: session ? session.owner : '', role: session ? String(session.user.role || '') : '', held: held || anonymous, page: full, path: full, pagePath: full, actions: list, storage: session ? SITE.storage(session) : {} };
@@ -531,10 +551,12 @@ async function collectPage(session, full, anonymous, held, list, rec, pre) {
   if (session) {
     job.keep = true;
     if (list.length && mine) { // 带着操作的要在他真实的那一页上重放：有留着的那一页就接着用它的上下文
+      const carry = !pre && mine.path === full ? carries(mine.applied, list) : null;
       job.again = true;
-      job.inPlace = !pre && mine.path === full && startsWith(mine.applied, list);
+      job.inPlace = !!carry;
       job.fresh = !job.inPlace;
-      job.skip = job.inPlace ? mine.applied.length : 0;
+      job.todo = carry ? carry.todo : list; // 接着用：只做还没做的（改了值的输入、新做的几步）。从头做：整串（那一页已经不在了的话那边也会重新打开，也是整串）
+      if (carry) stats.againIn++; else stats.againFresh++;
     }
   }
   if (session && roles) job.record = new Map(); // 转发过的答复留给抠样子用（第一个来的人的那一页就是其中一份；只留在内存里）

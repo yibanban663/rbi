@@ -36,10 +36,11 @@ const projectsOf = (u, offset, limit) => {
 //      （给“点在内嵌图形上”的测试用：图形元素在后面那一页上没有 click()，固定脚本交回去的应当是外面那个按钮）；
 // form = 项目页上多一个表单（一个输入框、一个提交按钮）：提交了按输入框里的字筛行（给“手上在忙的时候提交”的测试用）；
 // fewer = 项目页上再多一个按钮：点了把最前面的两行删掉（给“原地换”的用例：行少了、后面的往前挪）；
+// chain = 项目页上再多一个按钮：点了先问一个接口，答复回来才画出第二个按钮（给“一串操作连着重放，第二下得等第一下带出来的请求”的用例）；
 // bodyAttrs = 页面的 body 自己带一个 class 和一句样式（给“原地换不动 body 自己的属性”的用例）；
 // st.slow = { 接口地址: 毫秒 }：这些接口答复前先等这么久（让一次收页足够慢，测得了“手上在忙的时候又点了别的”）
 const DIRTY_HTML = '<div class="dirty"><script>window.__dirtyScript = 1;</script><a href="https://elsewhere.example/x" onclick="window.__dirtyClick = 1">off-site</a><img src="https://elsewhere.example/p.png" onerror="window.__dirtyErr = 1"><iframe src="https://elsewhere.example/frame"></iframe><object data="https://elsewhere.example/o"></object><embed src="https://elsewhere.example/e"><img srcset="https://elsewhere.example/a.png 1x"><style>.dirty{background:url(https://elsewhere.example/bg.png)} .dirty em{color:blue}</style><p onclick="window.__dirtyP = 1">text <em>here</em></p><a href="/projects">in site</a><form action="https://elsewhere.example/f"></form><svg><a xlink:href="javascript:window.__dirtySvg = 1"><circle r="3"></circle></a></svg></div>';
-function appJs(dirty, go, icon, form, fewer) {
+function appJs(dirty, go, icon, form, fewer, chain) {
   return `(function () {
   'use strict';
   var root = document.getElementById('root');
@@ -65,7 +66,7 @@ function appJs(dirty, go, icon, form, fewer) {
   var row = function (it) { return '<tr><td>' + esc(it.name) + '</td><td>' + esc(it.status) + '</td><td><a href="/projects/' + it.id + '">Open</a></td><td class="own">Owner: ' + esc(it.owner) + '</td></tr>'; };
   var list = function (offset, limit, first) {
     return api('/api/projects?offset=' + offset + '&limit=' + limit).then(function (r) {
-      if (first) extra = '<h1>Projects</h1><input id="q" class="search" placeholder="Filter"><table class="tbl"><thead><tr><th>Name</th><th>Status</th><th></th><th></th></tr></thead><tbody class="rows"></tbody></table>' + ${form ? "'<form id=\"sf\" class=\"sform\"><input id=\"sq\" class=\"search\" placeholder=\"Search by form\"><button id=\"sgo\" class=\"btn\" type=\"submit\">Search</button></form>'" : "''"} + '<button id="more" class="btn" type="button">Load more</button>' + ${icon ? "'<button id=\"moreicon\" class=\"btn\" type=\"button\"><svg width=\"12\" height=\"12\" viewBox=\"0 0 10 10\"><circle cx=\"5\" cy=\"5\" r=\"4\"></circle></svg></button>'" : "''"} + ${fewer ? "'<button id=\"fewer\" class=\"btn\" type=\"button\">Fewer</button>'" : "''"} + (/[?&]n=1/.test(query) ? '<span class="count"></span>' : '');
+      if (first) extra = '<h1>Projects</h1><input id="q" class="search" placeholder="Filter"><table class="tbl"><thead><tr><th>Name</th><th>Status</th><th></th><th></th></tr></thead><tbody class="rows"></tbody></table>' + ${form ? "'<form id=\"sf\" class=\"sform\"><input id=\"sq\" class=\"search\" placeholder=\"Search by form\"><button id=\"sgo\" class=\"btn\" type=\"submit\">Search</button></form>'" : "''"} + '<button id="more" class="btn" type="button">Load more</button>' + ${icon ? "'<button id=\"moreicon\" class=\"btn\" type=\"button\"><svg width=\"12\" height=\"12\" viewBox=\"0 0 10 10\"><circle cx=\"5\" cy=\"5\" r=\"4\"></circle></svg></button>'" : "''"} + ${fewer ? "'<button id=\"fewer\" class=\"btn\" type=\"button\">Fewer</button>'" : "''"} + ${chain ? "'<button id=\"step1\" class=\"btn\" type=\"button\">Step</button>'" : "''"} + (/[?&]n=1/.test(query) ? '<span class="count"></span>' : '');
       var html = '';
       for (var i = 0; i < r.items.length; i++) html += row(r.items[i]);
       var rows = function (h) { return h.replace('<tbody class="rows"></tbody>', '<tbody class="rows">' + html + '</tbody>'); };
@@ -75,6 +76,7 @@ function appJs(dirty, go, icon, form, fewer) {
         var sf = content.querySelector('#sf'); if (sf) sf.onsubmit = function (e) { e.preventDefault(); var v = String(this.querySelector('#sq').value || '').toLowerCase(), trs = content.querySelectorAll('.rows tr'); for (var i = 0; i < trs.length; i++) trs[i].hidden = trs[i].cells[0].textContent.toLowerCase().indexOf(v) < 0; }; // 表单：提交了按输入框里的字筛行
         var mi = content.querySelector('#moreicon'); if (mi) mi.onclick = function (e) { root.setAttribute('data-icon-target', String(e.target && e.target.tagName)); list(3, 2, false); }; // 记下点按落在哪个元素上
         var fw = content.querySelector('#fewer'); if (fw) fw.onclick = function () { var tb = content.querySelector('.rows'); for (var k = 0; k < 2 && tb.rows.length; k++) tb.deleteRow(0); }; // 删掉最前面的两行
+        var s1 = content.querySelector('#step1'); if (s1) s1.onclick = function () { api('/api/chain').then(function () { var b = document.createElement('button'); b.id = 'step2'; b.className = 'btn'; b.type = 'button'; b.textContent = 'Step two'; b.onclick = function () { root.setAttribute('data-done', '1'); }; content.appendChild(b); }); }; // 点了第一步：它问的数据回来了，第二步的按钮才画出来（一串操作连着重放时，第二下得等它）
         content.querySelector('#q').oninput = function () { var v = String(this.value || '').toLowerCase(), trs = content.querySelectorAll('.rows tr'); for (var i = 0; i < trs.length; i++) trs[i].hidden = trs[i].cells[0].textContent.toLowerCase().indexOf(v) < 0; }; // 筛选框：边输边筛
       } else { content.querySelector('.rows').insertAdjacentHTML('beforeend', html); }
       if (!first) return null;
@@ -101,7 +103,7 @@ function appJs(dirty, go, icon, form, fewer) {
 }
 
 async function startOrigin(redirect, go) {
-  const st = { hits: {}, auth: [], logins: [], shellJs: 'app-1111', shellCss: 'app-1111', rich: false, redirect: redirect || null, dirty: false, undrawn: new Set(), go: !!go, form: false, fewer: false, bodyAttrs: false, slow: {} }; // redirect = 哪些地址源站跳转到别处 { 路径: 地址 }；undrawn = 哪几次打开主区域没画出来（“路径#这是它第几次被打开”）
+  const st = { hits: {}, auth: [], logins: [], shellJs: 'app-1111', shellCss: 'app-1111', rich: false, redirect: redirect || null, dirty: false, undrawn: new Set(), go: !!go, form: false, fewer: false, chain: false, bodyAttrs: false, slow: {} }; // redirect = 哪些地址源站跳转到别处 { 路径: 地址 }；undrawn = 哪几次打开主区域没画出来（“路径#这是它第几次被打开”）
   const tokens = new Map();
   let seq = 0;
   const hit = (k) => { st.hits[k] = (st.hits[k] || 0) + 1; return st.hits[k]; };
@@ -122,7 +124,7 @@ async function startOrigin(redirect, go) {
         st.logins.push(name);
         return json(res, 200, { token, username: name, display_name: user.display, role: user.role });
       }
-      if (u.pathname === '/assets/app-' + st.shellJs + '.js') { hit('js'); res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' }); res.end(appJs(st.dirty, st.go, st.icon, st.form, st.fewer)); return; }
+      if (u.pathname === '/assets/app-' + st.shellJs + '.js') { hit('js'); res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' }); res.end(appJs(st.dirty, st.go, st.icon, st.form, st.fewer, st.chain)); return; }
       if (u.pathname === '/assets/app-' + st.shellCss + '.css') { hit('css'); res.writeHead(200, { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'no-store' }); res.end('body{font-family:sans-serif;margin:16px}.nav{display:flex;gap:16px;border-bottom:1px solid #ccc}'); return; }
       if (/\.[A-Za-z0-9]{1,8}$/.test(u.pathname.split('/').pop())) { res.writeHead(404); res.end('not found'); return; }
       if (st.redirect && st.redirect[u.pathname]) { res.writeHead(302, { location: st.redirect[u.pathname] }); res.end(); return; }
@@ -143,6 +145,7 @@ async function startOrigin(redirect, go) {
         if (u.pathname === '/api/admin/stats') return user.role === 'admin' ? json(res, 200, { users: 42, mode: 'strict' }) : json(res, 403, { detail: 'forbidden' });
         if (u.pathname === '/api/sessions/7/messages') return json(res, 200, { id: 7, content: 'private answer for ' + user.display });
         if (u.pathname === '/api/notifications/count') return json(res, 200, { count: 3 });
+        if (u.pathname === '/api/chain') return json(res, 200, { ok: true }); // 点了第一步之后才问的：答复回来，第二步的按钮才画出来（st.slow 可以让它慢）
         return json(res, 404, { detail: 'not found' });
       }
       const count = hit('page:' + u.pathname);
@@ -156,10 +159,10 @@ async function startOrigin(redirect, go) {
 }
 
 // 收 DOM 的服务：与线上的那一个同一份代码（service/collector.js），这里开在本进程里。引擎由这里建，测试用的浏览器不给沙箱。
-// 一个人收完的页留着（与线上一样开着，见 service/collector.js 的 RBI_KEEP_PAGE_MS）
-async function startCollector(origin, edgeUrl, chrome) {
+// 一个人收完的页留着（与线上一样开着，见 service/collector.js 的 RBI_KEEP_PAGE_MS）。keepMs = 留多久（缺省和线上一样 20 秒；要看“留着的那一页到期了”的用例调短）
+async function startCollector(origin, edgeUrl, chrome, keepMs) {
   const quiet = { log() {} };
-  const engine = createEngine({ originUrl: origin, maxConcurrent: 8, chromiumSandbox: false, launchOptions: chrome ? { executablePath: chrome } : {}, logger: quiet, keepAliveMs: 20000, keepAliveMax: 4 });
+  const engine = createEngine({ originUrl: origin, maxConcurrent: 8, chromiumSandbox: false, launchOptions: chrome ? { executablePath: chrome } : {}, logger: quiet, keepAliveMs: keepMs || 20000, keepAliveMax: 4 });
   const service = createCollectorService({ engine, secret: SECRET, edgeUrl, maxConcurrent: 8 });
   const server = http.createServer((req, res) => { res.writeHead(404); res.end(); });
   server.on('upgrade', service.handleUpgrade);
@@ -219,14 +222,15 @@ async function startStack(opts) {
   const url = 'http://127.0.0.1:' + eport;
   // o.engine === 'local'：引擎开在边缘自己的进程里（RBI_ENGINE=local），不另起收 DOM 的服务
   const local = o.engine === 'local';
-  const engine = local ? { port: 0, stats: null, close: async () => {} } : await startCollector(origin.url, url, chrome);
+  const engine = local ? { port: 0, stats: null, close: async () => {} } : await startCollector(origin.url, url, chrome, o.keepMs);
   const env = Object.assign({}, process.env, { RBI_ORIGIN: origin.url + '/', RBI_SITE: SITE_FILE, RBI_COLLECT_SECRET: SECRET, RBI_STATE_DIR: state,
     RBI_PORT: String(eport), RBI_BIND: '127.0.0.1', RBI_MAX_PAR: '4', RBI_TEST_SESSIONS: '1', RBI_SHELL_CHECK_MS: '3600000', RBI_SHAPE_QUIET_MS: '100', RBI_SHAPE_YIELD_MS: '200', HOME: dir }, // 测试里后台收样子只等访客安静 100 毫秒、让路后 200 毫秒就再试（缺省 1.5 秒、15 秒：用例里访客是一个接一个来的，让一次路就多等十几秒）
-    local ? { RBI_COLLECT_URL: '', RBI_ENGINE: 'local', RBI_NO_SANDBOX: '1', RBI_CHROME: chrome || '' } : { RBI_COLLECT_URL: 'ws://127.0.0.1:' + engine.port + '/ws' }, o.templates ? { RBI_TEMPLATE_ACCOUNTS: JSON.stringify(o.templates) } : {}, o.parkMs ? { RBI_SHAPE_PARK_MS: String(o.parkMs) } : {}, o.prefetch ? { RBI_PREFETCH: '1' } : {}, o.reach ? { RBI_REACH: '1' } : {}, o.reachWaitMs ? { RBI_REACH_WAIT_MS: String(o.reachWaitMs) } : {}, o.morph ? { RBI_MORPH: '1' } : {}); // 预取、直达兜底、原地换缺省都关着（和线上一样），要用得说 o.prefetch / o.reach / o.morph
+    local ? { RBI_COLLECT_URL: '', RBI_ENGINE: 'local', RBI_NO_SANDBOX: '1', RBI_CHROME: chrome || '' } : { RBI_COLLECT_URL: 'ws://127.0.0.1:' + engine.port + '/ws' }, o.templates ? { RBI_TEMPLATE_ACCOUNTS: JSON.stringify(o.templates) } : {}, o.parkMs ? { RBI_SHAPE_PARK_MS: String(o.parkMs) } : {}, o.prefetch ? { RBI_PREFETCH: '1' } : {}, o.reach ? { RBI_REACH: '1' } : {}, o.reachWaitMs ? { RBI_REACH_WAIT_MS: String(o.reachWaitMs) } : {}, o.morph ? { RBI_MORPH: '1' } : {}, o.keepMs ? { RBI_KEEP_PAGE_MS: String(o.keepMs) } : {}); // 预取、直达兜底、原地换缺省都关着（和线上一样），要用得说 o.prefetch / o.reach / o.morph
   if (!o.templates) delete env.RBI_TEMPLATE_ACCOUNTS; // 环境里不该带着别的模板账号
   if (!o.prefetch) delete env.RBI_PREFETCH;
   if (!o.reach) delete env.RBI_REACH;
   if (!o.morph) delete env.RBI_MORPH;
+  if (!o.keepMs) delete env.RBI_KEEP_PAGE_MS;
   if (!local) delete env.RBI_ENGINE; // 环境里不该带着别的接法
   const child = spawn(process.execPath, ['edge.js'], { cwd: EDGE_DIR, env, stdio: ['ignore', 'pipe', 'pipe'] });
   const logs = [];

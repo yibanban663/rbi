@@ -64,6 +64,8 @@ async function miniOrigin() {
     if (u.pathname === '/store.html') return send('text/html; charset=utf-8', page('<p id="out"></p><script>document.getElementById("out").textContent = "token:" + (localStorage.getItem("acme-token") || "none") + " seen:" + (localStorage.getItem("seen") || "none"); localStorage.setItem("seen", "yes");</script>'));
     if (u.pathname === '/pop.html') return send('text/html; charset=utf-8', page('<p id="p">pop</p><script>setTimeout(function () { window.open("/projects"); }, 20);</script>'));
     if (u.pathname === '/page.html') return send('text/html; charset=utf-8', page('<p id="out"></p><script>document.getElementById("out").textContent = "token:" + (localStorage.getItem("acme-token") || "none");</script>'));
+    // 一个要等一步的页面：点了第一个按钮，它问的接口答了第二个按钮才画出来。连着重放两下点击，第二下得等第一下带出来的请求
+    if (u.pathname === '/chain.html') return send('text/html; charset=utf-8', page('<div id="a"><button id="one">one</button></div><script>document.getElementById("one").onclick = function () { fetch("/api/chain").then(function (r) { return r.json(); }).then(function () { var b = document.createElement("button"); b.id = "two"; b.textContent = "two"; b.onclick = function () { document.body.setAttribute("data-done", "yes"); }; document.getElementById("a").appendChild(b); }); };</script>'));
     // 一个自己会走（计时器）、会发请求（每 400 毫秒一次）的页面：看冻着的页是不是真的停了。 visits = 这一页被打开过几次（记在本地存储里）
     if (u.pathname === '/tick.html') return send('text/html; charset=utf-8', page('<p id="out"></p><script>window.__ticks = 0; setInterval(function () { window.__ticks++; }, 50); setInterval(function () { fetch("/api/poll"); }, 400);'
       + 'var visits = Number(localStorage.getItem("visits")) || 0; document.getElementById("out").textContent = "visits:" + visits; localStorage.setItem("visits", String(visits + 1));</script>'));
@@ -278,6 +280,14 @@ test('engine', { timeout: 240000 }, async (t) => {
   await t.test('the one-call capture closes the engine it made', async () => {
     const doc = await capture(opts(mini.url + '/'), { path: '/page.html', data: async () => null });
     assert.equal(doc.path, '/page.html');
+  });
+
+  await t.test('a list of actions is replayed step by step: each step waits for the data it asked for, so the next one lands on what this one opened', async (t) => {
+    const engine = createEngine(opts(mini.url + '/'));
+    t.after(() => engine.close());
+    // 宿主 300 毫秒后才答（数据请求只经宿主）；两下点击是一串一起交进来的
+    const doc = await engine.capture({ path: '/chain.html', storage: storage('admin1'), data: async (call) => { if (!String(call.url).endsWith('/api/chain')) return null; await new Promise((r) => setTimeout(r, 300)); return { status: 200, headers: { 'content-type': 'application/json' }, body: '{}' }; }, actions: [{ kind: 'click', path: '0/0' }, { kind: 'click', path: '0/1' }] });
+    assert.match(String(doc.bodyAttrs), /data-done="yes"/, 'the second click landed on the button the first click opened'); // 根元素上的属性不在正文里，单独给
   });
 
   // ---------- 宿主说留的页：冻着，只给同一个 key，到时间就关，新来的收页不等着它 ----------
