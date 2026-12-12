@@ -11,6 +11,7 @@
   var LOGIN = META('rbi-mode') === 'login';
   var HELD = META('rbi-held') === '1'; // 空壳页面：只给看，不收操作
   var WARM = META('rbi-prefetch') === '1'; // 预取（docs/EDGE.md“预取”）：边缘开着，鼠标指着站内链接就先把那一页要来留着，点下去直接换上来
+  var MORPH = META('rbi-morph') === '1'; // 原地换（docs/EDGE.md“原地换”）：边缘开着，还在这一页的操作回来时不整页换，对着手上的改（见 swap）
   var base = location.pathname + location.search; // 当前这份 DOM 对应的页面：之后的操作都从这一页重放
   var pending = []; // 自这一页以来访客做过、还没换成新 DOM 的操作
   var version = 0; // 访客每做一步加一（换 DOM 自己的整理不算）：发出去之后访客又动了，回来要再发一次
@@ -28,6 +29,7 @@
   //   refreshed 预取来的那一页换上来之后，悄悄换成重新取的那一份的次数（见 refresh）
   var warmed = {}, warmAt = {}, warmOrder = [], warmKept = 0, warmFail = 0, warming = 0, warmOff = !WARM, dwellT = null, mySkel = null, refreshed = 0, docGen = 0;
   var WARM_WAIT = 5000, WARM_MAX = 2, WARM_KEEP = 12, WARM_FRESH = 800, DWELL = 50; // WARM_FRESH：预取来的那一页多久之内算“刚取的”，不用再要一份
+  var swaps = 0, morphs = 0, morphFail = 0; // 这一份文档里：body 整个换了几次、原地改了几次、原地改不成退回整页换几次
 
   // 元素的结构位置：从 body 往下数子元素的序号（与引擎的 pathOf 同一算法）。不用元素编号：编号按出现先后发，
   // 前面多一个少一个元素就整体错位；结构位置只看目标自己这条线上的兄弟次序
@@ -136,7 +138,7 @@
       .then(function (r) { return r.json().catch(function () { return null; }).then(function (j) { return { status: r.status, j: j }; }); });
   }
   function expired(status) { if (status === 401) { leaving = true; location.href = '/login'; return true; } return false; }
-  window.__rbiDebug = function () { return { busy: busy, pending: pending.length, version: version, sent: sent, base: base, held: HELD, login: LOGIN, dirty: dirty().length, lastSent: lastSent, queued: queued ? queued.p : null, warmKept: warmKept, warmOff: warmOff, warmFail: warmFail, warming: warming, skel: mySkel ? mySkel.length : 0, refreshed: refreshed, pendingNow: pending.map(function (a) { return a.kind + ':' + (a.path || a.id) + ':' + (a.value === undefined ? '-' : a.value.length); }) }; }; // 只读的状态（给排查用：只有种类、位置、长度）
+  window.__rbiDebug = function () { return { busy: busy, pending: pending.length, version: version, sent: sent, base: base, held: HELD, login: LOGIN, dirty: dirty().length, lastSent: lastSent, queued: queued ? queued.p : null, warmKept: warmKept, warmOff: warmOff, warmFail: warmFail, warming: warming, skel: mySkel ? mySkel.length : 0, refreshed: refreshed, swaps: swaps, morphs: morphs, morphFail: morphFail, pendingNow: pending.map(function (a) { return a.kind + ':' + (a.path || a.id) + ':' + (a.value === undefined ? '-' : a.value.length); }) }; }; // 只读的状态（给排查用：只有种类、位置、长度）
   // 边缘没给页面时的话：按情况说人话，不把内部的说法原样给访客看
   function fail(msg, status) {
     var t = '';
@@ -287,6 +289,99 @@
       var st = document.createElement('style'); st.setAttribute('data-rbi', '1'); st.textContent = seg; head.appendChild(st);
     });
   }
+  // 换手上的 DOM。去别的页、或者边缘没开原地换：body 下面整个换掉，回 true（提示条、进度条挂在 body 上，跟着旧 DOM 一起没了）。
+  // 还在这一页、开着原地换：新的这一份先解析在一边（不挂在文档上），和手上的对着改（见 step），回 false。
+  //   页内点一下也整页换的话闪一下：鼠标指着的元素、正在跑的动画都从头来。对着改：还是那些元素，只改了变了的。
+  //   新的一份仍然是边缘净化好的整份文档，这里只管怎么把它放上去，不拼、不改它的内容。
+  //   对着改到一半出错：整页换上去，和以前一样（不出错，这一份文档里下一下照旧接着试）
+  function swap(html, same) {
+    var own = [], i, fresh;
+    if (same && MORPH) {
+      own = Array.prototype.slice.call(document.body.querySelectorAll('[data-rbi-bar],[data-rbi-note]')); // 固定脚本自己的那两样不是页面的东西：先摘下来，不跟着比，改完放回去
+      for (i = 0; i < own.length; i++) own[i].parentNode.removeChild(own[i]);
+      try { fresh = document.createElement('body'); fresh.innerHTML = html; step(document.body, fresh); }
+      catch (e) { morphFail++; document.body.innerHTML = html; swaps++; return true; }
+      for (i = 0; i < own.length; i++) document.body.appendChild(own[i]);
+      morphs++;
+      return false;
+    }
+    document.body.innerHTML = html;
+    swaps++;
+    return true;
+  }
+  // 节点的种类：元素按标签，文字都算一种；注释一类的（页面上看不见的）不对着改
+  function keyOf(n) { return n.nodeType === 1 ? 'E' + n.namespaceURI + '|' + n.tagName : n.nodeType === 3 ? 'T' : ''; }
+  // 节点里面的字压成一个数（只用来比“一样不一样”）
+  function words(n) {
+    var s = n.nodeType === 3 ? n.data : n.textContent || '', h = 9, i;
+    for (i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 387420489);
+    return h;
+  }
+  // 两边的子节点怎么对着：按种类找最长的一串“先后次序一样的”；一样长的几串里挑字对得上的多的那串。回一个表：手上的第几个对着新的第几个，对不上的是 -1。
+  //   行多了一行、少了一行，前后的行还对着原来那一行，不是错一位一路改到底。删掉的是前两行还是后两行，标签上都一样，看字才认得出
+  function align(a, b, ta, tb) {
+    var n = a.length, m = b.length, of = new Int32Array(n).fill(-1), i, j, W, T, best;
+    if (n * m > 1000000) return of; // 两边都几百上千个：不找了，这一层的都换
+    W = m + 1;
+    T = new Uint16Array((n + 1) * W); // T[i][j]：手上的第 i 个往后、新的第 j 个往后，最好能对上多少（对着且字也一样算 2，只对着算 1）
+    for (i = n - 1; i >= 0; i--) for (j = m - 1; j >= 0; j--) {
+      best = Math.max(T[(i + 1) * W + j], T[i * W + j + 1]);
+      if (a[i] === b[j]) best = Math.max(best, T[(i + 1) * W + j + 1] + (ta[i] === tb[j] ? 2 : 1));
+      T[i * W + j] = best;
+    }
+    for (i = 0, j = 0; i < n && j < m;) {
+      if (a[i] === b[j] && T[i * W + j] === T[(i + 1) * W + j + 1] + (ta[i] === tb[j] ? 2 : 1)) { of[i] = j; i++; j++; }
+      else if (T[(i + 1) * W + j] >= T[i * W + j + 1]) i++; else j++;
+    }
+    return of;
+  }
+  // 手上的一个节点改成新的那一个的样子（b 在解析在一边的那棵树上）
+  function step(a, b) {
+    if (a.nodeType === 3) { if (a.data !== b.data) a.data = b.data; return; } // 文字：字不一样就改
+    if (a.nodeType !== 1 || a.tagName === 'TEMPLATE') { a.parentNode.replaceChild(b, a); return; } // 注释一类的、模板（里面的不在这里）：整个换
+    attrs(a, b);
+    kids(a, b);
+    state(a, b);
+  }
+  function attrs(a, b) { // 属性：多出来的拿掉，字变了的改，少的补上
+    var bb = b.attributes, aa = a.attributes, want = Object.create(null), i, at, k;
+    for (i = 0; i < bb.length; i++) { at = bb[i]; want[at.namespaceURI + '|' + at.name] = at.value; }
+    for (i = aa.length - 1; i >= 0; i--) {
+      at = aa[i];
+      k = at.namespaceURI + '|' + at.name;
+      if (!(k in want)) a.removeAttributeNS(at.namespaceURI, at.localName);
+      else if (at.value !== want[k]) a.setAttributeNS(at.namespaceURI, at.name, want[k]);
+    }
+    for (i = 0; i < bb.length; i++) { at = bb[i]; if (!a.hasAttributeNS(at.namespaceURI, at.localName)) a.setAttributeNS(at.namespaceURI, at.name, at.value); }
+  }
+  function state(a, b) { // 输入控件现在的值、勾没勾、选了哪一项是访客的手留下来的（他输过字的，改属性改不动）：照新的那一份。
+    // 他还没发出去的输入，换完由 apply 放回去（见 typed）
+    var i;
+    if ((a.tagName === 'INPUT' || a.tagName === 'TEXTAREA') && a.type !== 'file') {
+      if (a.value !== b.value) a.value = b.value;
+      if (a.type === 'checkbox' || a.type === 'radio') a.checked = b.checked;
+    } else if (a.tagName === 'SELECT') for (i = 0; i < a.options.length && i < b.options.length; i++) if (a.options[i].selected !== b.options[i].selected) a.options[i].selected = b.options[i].selected;
+  }
+  function kids(a, b) { // 子节点：对得上的往下改，对不上的拿掉，新的插进来
+    var fa = Array.prototype.slice.call(a.childNodes), fb = Array.prototype.slice.call(b.childNodes), ka = [], kb = [], ta = [], tb = [], i, j, prev = -1, of;
+    for (i = 0; i < fa.length; i++) { ka.push(keyOf(fa[i])); ta.push(words(fa[i])); }
+    for (i = 0; i < fb.length; i++) { kb.push(keyOf(fb[i])); tb.push(words(fb[i])); }
+    of = align(ka, kb, ta, tb);
+    for (i = 0; i < fa.length; i++) {
+      if (of[i] < 0) { a.removeChild(fa[i]); continue; }
+      for (j = prev + 1; j < of[i]; j++) place(a, fb[j], fa[i]);
+      step(fa[i], fb[of[i]]);
+      prev = of[i];
+    }
+    for (j = prev + 1; j < fb.length; j++) place(a, fb[j], null);
+  }
+  function place(p, n, before) { // 新的一边的一个节点插到手上的这一边来（它原来挂在解析在一边的那棵树上，插过来就归这边了）。文字挨着文字的并成一个，和解析出来的一样
+    var q = before ? before.previousSibling : p.lastChild;
+    if (n.nodeType !== 3) { p.insertBefore(n, before || null); return; }
+    if (q && q.nodeType === 3) { q.data += n.data; return; }
+    if (before && before.nodeType === 3) return; // 挨着的是一个对上了的文字：下一步它就改成新的那一份的字，并到它前头正好，不用插
+    p.insertBefore(n, before || null);
+  }
   // 换 DOM。actions = 换之前发出去的那串操作：页面没换地方时它们还得留着（下次从这一页重放要带上）。
   // skel = 这一份是预取来的那一页时它的骨架（见 takeWarmed）：手上换成了一份新的，上一份的骨架就不再算
   function apply(j, actions, nav, skel) {
@@ -303,9 +398,8 @@
     setStyles(String(j.css || ''));
     setRoot(document.documentElement, 'html', j.docClass, j.docAttrs, j.docStyle);
     setRoot(document.body, 'body', j.bodyClass, j.bodyAttrs, j.bodyStyleAttr);
-    document.body.innerHTML = j.html;
-    clearTimeout(toastT); toastT = null; // 提示条跟着旧 DOM 一起没了：让它淡出的那一下也不用了
-    bar = null; toast = null;
+    var whole = swap(j.html, same);
+    if (whole) { clearTimeout(toastT); toastT = null; bar = null; toast = null; } // 整页换：提示条跟着旧 DOM 一起没了（让它淡出的那一下也不用了）。原地换：它还在原地
     HELD = j.held === true;
     var hm = document.querySelector('meta[name="rbi-held"]'); // 页面上的标记跟着变（外面看得出来这一页只给看）
     if (HELD && !hm) { hm = document.createElement('meta'); hm.name = 'rbi-held'; hm.content = '1'; document.head.appendChild(hm); } else if (!HELD && hm) hm.parentNode.removeChild(hm);

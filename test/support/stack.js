@@ -35,9 +35,10 @@ const projectsOf = (u, offset, limit) => {
 // icon = 项目页上“Load more”旁边多一个按钮，按钮里是一个内嵌图标：点了也是再取两行，并把点按落在哪个元素上记在根元素的属性里
 //      （给“点在内嵌图形上”的测试用：图形元素在后面那一页上没有 click()，固定脚本交回去的应当是外面那个按钮）；
 // form = 项目页上多一个表单（一个输入框、一个提交按钮）：提交了按输入框里的字筛行（给“手上在忙的时候提交”的测试用）；
+// fewer = 项目页上再多一个按钮：点了把最前面的两行删掉（给“原地换”的用例：行少了、后面的往前挪）；
 // st.slow = { 接口地址: 毫秒 }：这些接口答复前先等这么久（让一次收页足够慢，测得了“手上在忙的时候又点了别的”）
 const DIRTY_HTML = '<div class="dirty"><script>window.__dirtyScript = 1;</script><a href="https://elsewhere.example/x" onclick="window.__dirtyClick = 1">off-site</a><img src="https://elsewhere.example/p.png" onerror="window.__dirtyErr = 1"><iframe src="https://elsewhere.example/frame"></iframe><object data="https://elsewhere.example/o"></object><embed src="https://elsewhere.example/e"><img srcset="https://elsewhere.example/a.png 1x"><style>.dirty{background:url(https://elsewhere.example/bg.png)} .dirty em{color:blue}</style><p onclick="window.__dirtyP = 1">text <em>here</em></p><a href="/projects">in site</a><form action="https://elsewhere.example/f"></form><svg><a xlink:href="javascript:window.__dirtySvg = 1"><circle r="3"></circle></a></svg></div>';
-function appJs(dirty, go, icon, form) {
+function appJs(dirty, go, icon, form, fewer) {
   return `(function () {
   'use strict';
   var root = document.getElementById('root');
@@ -63,7 +64,7 @@ function appJs(dirty, go, icon, form) {
   var row = function (it) { return '<tr><td>' + esc(it.name) + '</td><td>' + esc(it.status) + '</td><td><a href="/projects/' + it.id + '">Open</a></td><td class="own">Owner: ' + esc(it.owner) + '</td></tr>'; };
   var list = function (offset, limit, first) {
     return api('/api/projects?offset=' + offset + '&limit=' + limit).then(function (r) {
-      if (first) extra = '<h1>Projects</h1><input id="q" class="search" placeholder="Filter"><table class="tbl"><thead><tr><th>Name</th><th>Status</th><th></th><th></th></tr></thead><tbody class="rows"></tbody></table>' + ${form ? "'<form id=\"sf\" class=\"sform\"><input id=\"sq\" class=\"search\" placeholder=\"Search by form\"><button id=\"sgo\" class=\"btn\" type=\"submit\">Search</button></form>'" : "''"} + '<button id="more" class="btn" type="button">Load more</button>' + ${icon ? "'<button id=\"moreicon\" class=\"btn\" type=\"button\"><svg width=\"12\" height=\"12\" viewBox=\"0 0 10 10\"><circle cx=\"5\" cy=\"5\" r=\"4\"></circle></svg></button>'" : "''"} + (/[?&]n=1/.test(query) ? '<span class="count"></span>' : '');
+      if (first) extra = '<h1>Projects</h1><input id="q" class="search" placeholder="Filter"><table class="tbl"><thead><tr><th>Name</th><th>Status</th><th></th><th></th></tr></thead><tbody class="rows"></tbody></table>' + ${form ? "'<form id=\"sf\" class=\"sform\"><input id=\"sq\" class=\"search\" placeholder=\"Search by form\"><button id=\"sgo\" class=\"btn\" type=\"submit\">Search</button></form>'" : "''"} + '<button id="more" class="btn" type="button">Load more</button>' + ${icon ? "'<button id=\"moreicon\" class=\"btn\" type=\"button\"><svg width=\"12\" height=\"12\" viewBox=\"0 0 10 10\"><circle cx=\"5\" cy=\"5\" r=\"4\"></circle></svg></button>'" : "''"} + ${fewer ? "'<button id=\"fewer\" class=\"btn\" type=\"button\">Fewer</button>'" : "''"} + (/[?&]n=1/.test(query) ? '<span class="count"></span>' : '');
       var html = '';
       for (var i = 0; i < r.items.length; i++) html += row(r.items[i]);
       var rows = function (h) { return h.replace('<tbody class="rows"></tbody>', '<tbody class="rows">' + html + '</tbody>'); };
@@ -72,6 +73,7 @@ function appJs(dirty, go, icon, form) {
         content.querySelector('#more').onclick = function () { list(3, 2, false); };
         var sf = content.querySelector('#sf'); if (sf) sf.onsubmit = function (e) { e.preventDefault(); var v = String(this.querySelector('#sq').value || '').toLowerCase(), trs = content.querySelectorAll('.rows tr'); for (var i = 0; i < trs.length; i++) trs[i].hidden = trs[i].cells[0].textContent.toLowerCase().indexOf(v) < 0; }; // 表单：提交了按输入框里的字筛行
         var mi = content.querySelector('#moreicon'); if (mi) mi.onclick = function (e) { root.setAttribute('data-icon-target', String(e.target && e.target.tagName)); list(3, 2, false); }; // 记下点按落在哪个元素上
+        var fw = content.querySelector('#fewer'); if (fw) fw.onclick = function () { var tb = content.querySelector('.rows'); for (var k = 0; k < 2 && tb.rows.length; k++) tb.deleteRow(0); }; // 删掉最前面的两行
         content.querySelector('#q').oninput = function () { var v = String(this.value || '').toLowerCase(), trs = content.querySelectorAll('.rows tr'); for (var i = 0; i < trs.length; i++) trs[i].hidden = trs[i].cells[0].textContent.toLowerCase().indexOf(v) < 0; }; // 筛选框：边输边筛
       } else { content.querySelector('.rows').insertAdjacentHTML('beforeend', html); }
       if (!first) return null;
@@ -98,7 +100,7 @@ function appJs(dirty, go, icon, form) {
 }
 
 async function startOrigin(redirect, go) {
-  const st = { hits: {}, auth: [], logins: [], shellJs: 'app-1111', shellCss: 'app-1111', rich: false, redirect: redirect || null, dirty: false, undrawn: new Set(), go: !!go, form: false, slow: {} }; // redirect = 哪些地址源站跳转到别处 { 路径: 地址 }；undrawn = 哪几次打开主区域没画出来（“路径#这是它第几次被打开”）
+  const st = { hits: {}, auth: [], logins: [], shellJs: 'app-1111', shellCss: 'app-1111', rich: false, redirect: redirect || null, dirty: false, undrawn: new Set(), go: !!go, form: false, fewer: false, slow: {} }; // redirect = 哪些地址源站跳转到别处 { 路径: 地址 }；undrawn = 哪几次打开主区域没画出来（“路径#这是它第几次被打开”）
   const tokens = new Map();
   let seq = 0;
   const hit = (k) => { st.hits[k] = (st.hits[k] || 0) + 1; return st.hits[k]; };
@@ -119,7 +121,7 @@ async function startOrigin(redirect, go) {
         st.logins.push(name);
         return json(res, 200, { token, username: name, display_name: user.display, role: user.role });
       }
-      if (u.pathname === '/assets/app-' + st.shellJs + '.js') { hit('js'); res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' }); res.end(appJs(st.dirty, st.go, st.icon, st.form)); return; }
+      if (u.pathname === '/assets/app-' + st.shellJs + '.js') { hit('js'); res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' }); res.end(appJs(st.dirty, st.go, st.icon, st.form, st.fewer)); return; }
       if (u.pathname === '/assets/app-' + st.shellCss + '.css') { hit('css'); res.writeHead(200, { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'no-store' }); res.end('body{font-family:sans-serif;margin:16px}.nav{display:flex;gap:16px;border-bottom:1px solid #ccc}'); return; }
       if (/\.[A-Za-z0-9]{1,8}$/.test(u.pathname.split('/').pop())) { res.writeHead(404); res.end('not found'); return; }
       if (st.redirect && st.redirect[u.pathname]) { res.writeHead(302, { location: st.redirect[u.pathname] }); res.end(); return; }
@@ -219,10 +221,11 @@ async function startStack(opts) {
   const engine = local ? { port: 0, stats: null, close: async () => {} } : await startCollector(origin.url, url, chrome);
   const env = Object.assign({}, process.env, { RBI_ORIGIN: origin.url + '/', RBI_SITE: SITE_FILE, RBI_COLLECT_SECRET: SECRET, RBI_STATE_DIR: state,
     RBI_PORT: String(eport), RBI_BIND: '127.0.0.1', RBI_MAX_PAR: '4', RBI_TEST_SESSIONS: '1', RBI_SHELL_CHECK_MS: '3600000', RBI_SHAPE_QUIET_MS: '100', RBI_SHAPE_YIELD_MS: '200', HOME: dir }, // 测试里后台收样子只等访客安静 100 毫秒、让路后 200 毫秒就再试（缺省 1.5 秒、15 秒：用例里访客是一个接一个来的，让一次路就多等十几秒）
-    local ? { RBI_COLLECT_URL: '', RBI_ENGINE: 'local', RBI_NO_SANDBOX: '1', RBI_CHROME: chrome || '' } : { RBI_COLLECT_URL: 'ws://127.0.0.1:' + engine.port + '/ws' }, o.templates ? { RBI_TEMPLATE_ACCOUNTS: JSON.stringify(o.templates) } : {}, o.parkMs ? { RBI_SHAPE_PARK_MS: String(o.parkMs) } : {}, o.prefetch ? { RBI_PREFETCH: '1' } : {}, o.reach ? { RBI_REACH: '1' } : {}, o.reachWaitMs ? { RBI_REACH_WAIT_MS: String(o.reachWaitMs) } : {}); // 预取、直达兜底缺省都关着（和线上一样），要用得说 o.prefetch / o.reach
+    local ? { RBI_COLLECT_URL: '', RBI_ENGINE: 'local', RBI_NO_SANDBOX: '1', RBI_CHROME: chrome || '' } : { RBI_COLLECT_URL: 'ws://127.0.0.1:' + engine.port + '/ws' }, o.templates ? { RBI_TEMPLATE_ACCOUNTS: JSON.stringify(o.templates) } : {}, o.parkMs ? { RBI_SHAPE_PARK_MS: String(o.parkMs) } : {}, o.prefetch ? { RBI_PREFETCH: '1' } : {}, o.reach ? { RBI_REACH: '1' } : {}, o.reachWaitMs ? { RBI_REACH_WAIT_MS: String(o.reachWaitMs) } : {}, o.morph ? { RBI_MORPH: '1' } : {}); // 预取、直达兜底、原地换缺省都关着（和线上一样），要用得说 o.prefetch / o.reach / o.morph
   if (!o.templates) delete env.RBI_TEMPLATE_ACCOUNTS; // 环境里不该带着别的模板账号
   if (!o.prefetch) delete env.RBI_PREFETCH;
   if (!o.reach) delete env.RBI_REACH;
+  if (!o.morph) delete env.RBI_MORPH;
   if (!local) delete env.RBI_ENGINE; // 环境里不该带着别的接法
   const child = spawn(process.execPath, ['edge.js'], { cwd: EDGE_DIR, env, stdio: ['ignore', 'pipe', 'pipe'] });
   const logs = [];

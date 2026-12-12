@@ -89,6 +89,7 @@ const whole = (name, fallback) => { const v = Number(process.env[name]); return 
 const KEEP_MS = whole('RBI_KEEP_PAGE_MS', 20000), KEEP_MAX = whole('RBI_KEEP_PAGE_MAX', 8);
 const PREFETCH = process.env.RBI_PREFETCH === '1'; // 预取：访客的鼠标指着站内链接，先把那一页填好留着（见下面“预取”）。缺省关
 const REACH = process.env.RBI_REACH === '1'; // 直达兜底：清单里有、这个角色还没走过的页，直接输地址来时按人收一次（见 pageAllowed）。缺省关
+const MORPH = process.env.RBI_MORPH === '1'; // 原地换：还在这一页的操作回来时，固定脚本不整页换，对着手上的改（见 public/rbi.js 的 swap）。缺省关
 const TEST_SESSIONS = process.env.RBI_TEST_SESSIONS === '1'; // 只在试运行（只绑回环）时有：压测用的会话接口
 const SHAPES = process.env.RBI_SHAPES !== '0'; // 登录后按角色留样子（缺省开）
 const SHAPE_RETRY_MS = int('RBI_SHAPE_RETRY_MS', 600000); // 抠不干净的页面过多久再试
@@ -427,7 +428,7 @@ function documentFor(r, mode, held) {
   if (typeof r.html !== 'string' || !r.html || /<script[\s>]/i.test(r.html)) throw new Fail(502, 'page not clean'); // 引擎本就不下发脚本；万一出现，这一页不给
   return (typeof r.docType === 'string' && /^<!DOCTYPE [^<>]{1,200}>$/i.test(r.docType) ? r.docType : '<!DOCTYPE html>')
     + '\n<html' + attrText(r.docAttrs) + (r.docClass ? ' class="' + esc(r.docClass) + '"' : '') + (r.docStyle ? ' style="' + esc(r.docStyle) + '"' : '') + '>'
-    + '<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="rbi-mode" content="' + mode + '">' + (held ? '<meta name="rbi-held" content="1">' : '') + (PREFETCH ? '<meta name="rbi-prefetch" content="1">' : '')
+    + '<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="rbi-mode" content="' + mode + '">' + (held ? '<meta name="rbi-held" content="1">' : '') + (PREFETCH ? '<meta name="rbi-prefetch" content="1">' : '') + (MORPH ? '<meta name="rbi-morph" content="1">' : '')
     + '<title>' + esc(r.title || '') + '</title>' + stylesOf(r.css) + '<script src="' + scriptSrc() + '" defer></script></head>'
     + '<body' + attrText(r.bodyAttrs) + (r.bodyClass ? ' class="' + esc(r.bodyClass) + '"' : '') + (r.bodyStyleAttr ? ' style="' + esc(r.bodyStyleAttr) + '"' : '') + '>'
     + r.html + '</body></html>';
