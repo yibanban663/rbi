@@ -5,7 +5,7 @@
 //   最近那一张就是它现在的样子，第一张直接给这一张。停在别处，或者宿主要求从头做起（collector.fresh），先把它开到这条路径上。
 //   留不留由边缘在放手时说（release { keep }）
 //   边缘 → 这里   hello { dpr, w, h, path, lang, langs, tz, collector: { sid, job, storage, again?, fresh? } }   开一页。storage 是宿主给的本地存储（里面是替身凭证）
-//                 dom { kind, path | id, value } / key { key, text, action }                  一次操作
+//                 dom { kind, path | id, value, more? } / key { key, text, action, more? }                      一次操作。more: true = 后面还有一步：这一步带出来的数据请求都回来了，那一步才做
 //                 collect { id, wait }                                                        等页面静止（至少 wait 毫秒）再拍一张。id 0 是核对骨架的那一次：上一张之后页面没动过就不再拍，只回 collect-done
 //                 release { keep? }                                                           放手；keep: true 这一页留给同一个人的下一次收页
 //   这里 → 边缘   dom-snapshot { path, title, html, css, docClass, docAttrs, docStyle, bodyClass, bodyAttrs, bodyStyleAttr, docType, kept? }
@@ -41,7 +41,7 @@ class CaptureChannel {
     try {
       if (m.type === 'hello') return await this.hello(m);
       if (!this.sess) return;
-      if (m.type === 'dom' || m.type === 'key') { await this.sess.act(m); return; }
+      if (m.type === 'dom' || m.type === 'key') { await this.sess.act(m); if (m.more === true) await this.sess.drain(); return; } // more：后面还有一步——这一步带出来的数据请求都回来了再做下一步（见 lib/capture.js 的 drain）
       if (m.type === 'collect') return await this.collect(m);
     } catch (e) {
       if (this.closed) return; // 放手的时候这一步正走到一半，被关页打断：不是收页出错，不记
